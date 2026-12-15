@@ -17,7 +17,7 @@
   }
   * { box-sizing: border-box; }
   body {
-    width: 296px; margin: 0; padding: 14px;
+    width: 328px; margin: 0; padding: 16px;
     background: var(--ink); color: var(--text);
     font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
@@ -32,24 +32,28 @@
   /* trim buttons: quieter than the numeral and the rail. Border only, muted
      glyph, so they read as trim on a gauge rather than two empty boxes. */
   .step {
-    width: 30px; height: 30px; flex: none; border-radius: 7px;
+    width: 36px; height: 34px; flex: none; border-radius: 7px;
     background: none; border: 1px solid var(--line); color: var(--muted);
-    font: 500 15px/1 var(--mono);
+    font: 500 19px/1 var(--mono);
   }
   .step:hover { color: var(--signal); border-color: rgba(255,176,32,.45); }
   .step:active { background: rgba(255,176,32,.12); }
   .rate {
-    flex: 1; text-align: center; letter-spacing: -.02em;
+    flex: 1; display: flex; height: 44px; align-items: center; justify-content: center;
     font: 600 34px/1 var(--mono); font-variant-numeric: tabular-nums;
   }
-  .rate.long { font-size: 24px; }
-  /* superscript: reads as "2 to the times", and keeps the digits the big thing */
-  .rate .x { font-size: 17px; color: var(--muted); margin-left: 2px; vertical-align: 9px; }
+  .rate.long { font-size: 27px; }
+  .rate input {
+    box-sizing: content-box; width: 1ch; min-width: 1ch; max-width: 8ch; padding: 2px 4px;
+    text-align: center; background: transparent; border: 0; border-radius: 4px;
+  }
+  .rate input:hover, .rate input:focus { background: var(--surface); }
+  .rate .x { font-size: 18px; color: var(--muted); margin-bottom: 12px; }
 
   input[type=range] {
     -webkit-appearance: none; appearance: none;
-    width: 100%; height: 6px; margin: 12px 0 0; border-radius: 3px;
-    background: var(--surface); cursor: pointer;
+    display: block; width: 100%; height: 26px; margin: 2px 0 0;
+    background: transparent center / 100% 5px no-repeat; cursor: pointer;
   }
   /* A needle, not a round thumb: the same playhead language as the on-video
      rail, and it points at the scale instead of covering it. */
@@ -58,10 +62,14 @@
     border-radius: 1px; background: var(--signal);
     box-shadow: 0 0 0 4px var(--ink);
   }
-  .ticks { position: relative; height: 17px; margin-top: 5px; }
+  input[type=range]::-moz-range-thumb {
+    width: 3px; height: 18px; border: 0; border-radius: 1px;
+    background: var(--signal); box-shadow: 0 0 0 4px var(--ink);
+  }
+  .ticks { position: relative; height: 18px; }
   .ticks span {
     position: absolute; top: 0; transform: translateX(-50%); text-align: center;
-    font: 10px/1 var(--mono); color: var(--muted); white-space: nowrap;
+    font: 11px/1 var(--mono); color: var(--muted); white-space: nowrap;
   }
   /* tick line above the label, so the numbers sit on a scale instead of floating */
   .ticks span::before {
@@ -78,9 +86,10 @@
     border: 1px solid var(--line); border-radius: 7px; overflow: hidden;
   }
   .presets button {
-    padding: 7px 0; border-radius: 0; background: var(--surface);
-    font: 11px/1 var(--mono); color: var(--muted);
+    padding: 10px 0; border-radius: 0; background: var(--surface);
+    font: 12px/1 var(--mono); color: #c2c8d0;
   }
+  .presets button:focus-visible { outline-offset: -2px; }
   .presets button:hover { color: var(--text); background: #1f2226; }
   /* Selected is a tint, not a solid fill: a full amber block would outshout the
      numeral, and the numeral is the focal point. Amber still means "the saved rate". */
@@ -93,13 +102,14 @@
 
   /* seek deck: the real timeline of the page's video */
   /* transport row: elapsed, then total, then the one play control */
-  .clock { display: flex; align-items: baseline; gap: 5px; margin-bottom: 4px; }
+  .clock { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .clock span { font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
   .clock .elapsed { color: var(--text); font-size: 13px; }
-  .clock .total::before { content: "/ "; color: #6b727b; }
+  .clock .total::before { content: "/ "; color: #8f96a0; }
+  .clock .remaining { margin-left: auto; white-space: nowrap; }
   .clock .play {
-    margin-left: auto; align-self: center; display: grid; place-items: center;
-    width: 26px; height: 22px; border-radius: 5px;
+    margin-left: 5px; display: grid; place-items: center;
+    width: 34px; height: 30px; border-radius: 5px;
     border: 1px solid var(--line); background: var(--surface); color: var(--muted);
   }
   .clock .play:hover { color: var(--text); background: #1f2226; }
@@ -122,33 +132,33 @@
   }
   .track::before {
     content: ""; position: absolute; left: 0; right: 0; top: 10px;
-    height: 3px; border-radius: 2px; background: #2a2e33;
+    height: 3px; border-radius: 2px; background: #636d79;
   }
   .track .fill {
     position: absolute; left: 0; top: 10px; height: 3px;
-    border-radius: 2px; background: #6e757e; width: 0;
+    border-radius: 2px; background: #dfe4ea; width: 0;
   }
   .track .knob {
     position: absolute; left: 0; top: 50%; width: 2px; height: 15px;
     border-radius: 1px; background: var(--text); transform: translate(-50%, -50%);
   }
-  .track:hover .fill { background: #858d97; }
+  .track:hover .fill { background: #fff; }
   .track:hover .knob { box-shadow: 0 0 0 3px rgba(255,255,255,.14); }
   /* target time under the cursor, so a seek is aimed instead of guessed */
   .track .hint {
     position: absolute; bottom: 19px; transform: translateX(-50%);
     padding: 2px 5px; border-radius: 4px; background: #23272c;
     border: 1px solid var(--line); font: 10px/1 var(--mono); color: var(--text);
-    opacity: 0; pointer-events: none; transition: opacity .12s;
+    opacity: 0; pointer-events: none; white-space: nowrap;
   }
-  .track:hover .hint { opacity: 1; }
+  .track:hover .hint:not(:empty) { opacity: 1; }
 
   /* skips: transient actions, so bare text with a wide hit area, not boxes.
      Deliberately a different rhythm from the segmented preset strip. */
-  .skips { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; margin-top: 5px; }
+  .skips { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; }
   .skips button {
-    padding: 8px 0; border-radius: 5px; background: none; border: 0;
-    font: 11px/1 var(--mono); color: var(--muted);
+    padding: 9px 0; border-radius: 5px; background: none; border: 0;
+    font: 12px/1 var(--mono); color: #c2c8d0;
   }
   .skips button:hover { background: var(--surface); color: var(--text); }
   /* stronger divider where the direction flips: -5 | +5 */
@@ -160,45 +170,48 @@
      loose boxes that look like three more buttons */
   .entry {
     display: flex; align-items: center; gap: 1px; padding: 0 8px;
-    background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+    background: var(--surface); border: 1px solid #69717b; border-radius: 6px;
   }
   .entry span { font: 12px/1 var(--mono); color: #8f96a0; }
   .entry input {
-    width: 100%; min-width: 0; padding: 6px 2px; text-align: center;
+    width: 100%; min-width: 0; padding: 8px 2px; text-align: center;
     background: none; border: 0; border-radius: 0;
-    font: 12px/1 var(--mono); font-variant-numeric: tabular-nums;
-    -moz-appearance: textfield;
+    font: 13px/1 var(--mono); font-variant-numeric: tabular-nums;
   }
-  .entry input::-webkit-outer-spin-button,
-  .entry input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .entry input::placeholder { color: #8f96a0; }
-  .entry:focus-within { border-color: rgba(255,176,32,.6); }
-  .entry input:focus-visible { outline: 0; }
+  .entry:focus-within { border-color: var(--signal); }
+  .entry input:focus-visible { outline-offset: -2px; }
   .jump button {
     padding: 6px 12px; border-radius: 6px; font: 12px/1 system-ui, sans-serif;
     background: var(--surface); border: 1px solid var(--line); color: var(--text);
   }
   .jump button:hover { border-color: rgba(255,255,255,.26); background: #1f2226; }
 
-  .status { margin: 10px 0 0; font: 11px/1.35 system-ui, sans-serif; color: var(--muted); }
-  /* Empty state: the transport goes inert because there is nothing to seek.
-     The speed deck stays live, since a rate is a saved preference, not page state. */
-  body[data-state=idle] .deck { opacity: .35; pointer-events: none; }
+  .status { margin: 10px 0 0; font: 12px/1.4 system-ui, sans-serif; color: var(--muted); }
+  .error { color: var(--signal); }
+  [inert] { opacity: .4; }
+  body[data-state=idle] .deck { display: none; }
+  .tip { color: var(--muted); font-size: 11px; margin: 12px 0 0; text-align: center; }
+  kbd { font: inherit; font-weight: 600; color: var(--text); }
 </style>
 </head>
 <body data-state="idle">
+<main>
 
 <div class="gauge">
   <button class="step" id="down" aria-label="Slower">−</button>
-  <output class="rate"><span id="rateval">1</span><span class="x">×</span></output>
+  <label class="rate" title="Type a speed from 0.0625 to 100">
+    <input id="rateval" value="1" inputmode="decimal" autocomplete="off" spellcheck="false"
+           aria-label="Exact playback speed" aria-describedby="rateError"><span class="x">×</span>
+  </label>
   <button class="step" id="up" aria-label="Faster">+</button>
 </div>
 
 <input id="speed" type="range" min="0" max="1000" step="1" value="0"
        aria-label="Playback speed">
-<div class="ticks" id="ticks"></div>
+<div class="ticks" id="ticks" aria-hidden="true"></div>
 
-<div class="presets">
+<div class="presets" role="group" aria-label="Speed presets">
   <button data-rate="0.25">0.25</button>
   <button data-rate="0.5">0.5</button>
   <button data-rate="0.75">0.75</button>
@@ -210,16 +223,19 @@
   <button data-rate="5">5</button>
   <button data-rate="8">8</button>
 </div>
+<p class="status error" id="rateError" role="alert" hidden></p>
 
 <hr>
 
-<div class="deck">
+<div class="deck" id="deck" inert>
   <div class="clock">
     <span class="elapsed" id="now">--:--</span>
     <span class="total" id="dur">--:--</span>
+    <span class="remaining" id="remaining" title="Estimated time left at this speed"></span>
     <button class="play" id="play" aria-label="Pause"><i></i></button>
   </div>
 
+  <div id="seeking">
   <div class="track" id="track" role="slider" tabindex="0"
        aria-label="Seek" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
     <div class="fill" id="fill"></div>
@@ -227,29 +243,34 @@
     <div class="hint" id="hint"></div>
   </div>
 
-  <div class="skips">
-    <button data-d="-30">−30</button>
-    <button data-d="-10">−10</button>
-    <button data-d="-5">−5</button>
-    <button data-d="5">+5</button>
-    <button data-d="10">+10</button>
-    <button data-d="30">+30</button>
+  <div class="skips" role="group" aria-label="Skip in seconds">
+    <button data-d="-30" aria-label="Back 30 seconds">−30s</button>
+    <button data-d="-10" aria-label="Back 10 seconds">−10s</button>
+    <button data-d="-5" aria-label="Back 5 seconds">−5s</button>
+    <button data-d="5" aria-label="Forward 5 seconds">+5s</button>
+    <button data-d="10" aria-label="Forward 10 seconds">+10s</button>
+    <button data-d="30" aria-label="Forward 30 seconds">+30s</button>
   </div>
 
   <div class="jump">
     <div class="entry">
-      <input id="h" type="number" min="0" step="1" placeholder="hh" aria-label="Hours">
+      <input id="h" inputmode="numeric" placeholder="hh" aria-label="Hours">
       <span>:</span>
-      <input id="m" type="number" min="0" step="1" placeholder="mm" aria-label="Minutes">
+      <input id="m" inputmode="numeric" placeholder="mm" aria-label="Minutes">
       <span>:</span>
-      <input id="s" type="number" min="0" step="1" placeholder="ss" aria-label="Seconds">
+      <input id="s" inputmode="numeric" placeholder="ss" aria-label="Seconds">
     </div>
     <button id="go">Jump</button>
+  </div>
   </div>
 </div>
 
 <p class="status" id="status" role="status">Looking for a video on this page</p>
+<p class="status error" id="actionError" role="alert" hidden></p>
+<p class="tip">Hold <kbd>Shift</kbd> over a video for on-screen controls.</p>
+</main>
 
+<script src="shared.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

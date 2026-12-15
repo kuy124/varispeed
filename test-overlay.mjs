@@ -1,7 +1,8 @@
 // Run: node test-overlay.mjs [--screenshots]. Chrome or Chromium must be installed.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -80,7 +81,8 @@ try {
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1040, height: 900, deviceScaleFactor: 1, mobile: false });
 
-  const source = readFileSync(new URL('content.js', import.meta.url), 'utf8');
+  const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
+  const source = JSON.parse(read('manifest.json')).content_scripts.find((s) => !s.world).js.map(read).join('\n');
   await evaluate(`(async () => {
     document.body.innerHTML = '<style>body{margin:24px;background:#414b54}.player{position:relative;width:960px;height:540px}video{width:100%;height:100%}.chrome{position:absolute;inset:0;color:white;padding:12px;font:14px system-ui}iframe{display:block;width:320px;height:180px;margin-top:24px;border:0}</style><div class="player html5-video-player"><video></video><div class="chrome">Test player chrome</div></div><iframe></iframe>';
     const changed = [], test = window.test = { rate: 1, failSaving: false, siteKeys: 0 };
@@ -91,14 +93,16 @@ try {
           get: async () => ({ videoSpeed: test.rate }),
           set: async ({ videoSpeed }) => {
             if (test.failSaving) throw new Error('Storage unavailable');
+            if (test.holdSave) await new Promise((resolve) => { test.finishSave = resolve; });
             test.rate = videoSpeed;
             changed.forEach((listener) => listener({ videoSpeed: { newValue: videoSpeed } }, 'local'));
           },
         },
         onChanged: { addListener: (listener) => changed.push(listener) },
       },
-      runtime: { onMessage: { addListener() {} } },
+      runtime: { onMessage: { addListener(listener) { test.listeners.push(listener); } } },
     };
+    test.listeners = [];
     const prepare = (video, scope) => {
       Object.defineProperties(video, {
         currentTime: { writable: true, value: 1254 },
@@ -160,7 +164,7 @@ try {
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, modifiers: shiftHeld ? 8 : 0 });
   };
   const fits = (host, video) => evaluate(`(() => {
-    const h = ${host}, box = h.getBoundingClientRect(), v = ${video}.getBoundingClientRect();
+    const h = ${host}, box = h.shadowRoot.querySelector('.wrap').getBoundingClientRect(), v = ${video}.getBoundingClientRect();
     return box.width >= 200 && box.height > 0 && box.left >= v.left && box.right <= v.right && [...h.shadowRoot.querySelectorAll('button, select, .t, input')].every((node) => {
       const r = node.getBoundingClientRect();
       return !r.width || (r.left >= box.left && r.right <= box.right && r.bottom <= box.bottom);
@@ -203,8 +207,17 @@ try {
 
   await evaluate('chrome.storage.local.set({ videoSpeed: 1.03 })');
   await wait("test.root.querySelector('.r').value === 'custom'");
+  await evaluate(`test.holdSave = true; test.root.querySelector('.r').value = '1.75';
+    test.root.querySelector('.r').dispatchEvent(new Event('change'))`);
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.equal(await evaluate("test.root.querySelector('.r').value"), '1.75', 'the pending choice survives a slow save');
+  await evaluate('test.holdSave = false; test.finishSave()');
+  await wait('test.rate === 1.75');
+  await evaluate('chrome.storage.local.set({ videoSpeed: 1.03 })');
+  await wait("test.root.querySelector('.r').value === 'custom'");
   await evaluate("test.failSaving = true; test.root.querySelector('.r').value = '2'; test.root.querySelector('.r').dispatchEvent(new Event('change'))");
   await wait("!test.root.querySelector('.notice').hidden");
+  assert.equal(await evaluate("test.root.querySelector('.r').value"), 'custom', 'a failed save restores the selector');
   assert.equal(await evaluate('test.rate'), 1.03, 'failed save must not pretend the new rate was saved');
   await evaluate('test.failSaving = false; chrome.storage.local.set({ videoSpeed: 1 })');
   await wait("test.root.querySelector('.notice').hidden");
@@ -280,6 +293,23 @@ try {
   await evaluate('document.exitFullscreen()');
   console.log('PASS: LIVE disables unavailable seeks; fullscreen keeps the overlay attached');
 
+  await evaluate('test.video.requestFullscreen()');
+  await move(122, 180);
+  await sleep(100);
+  assert.ok(await fits('test.host', 'test.video'), 'the overlay is visible when the video itself goes fullscreen');
+  const beforeFullscreenSkip = await evaluate('test.video.currentTime');
+  await click('[data-d="-5"]');
+  assert.equal(await evaluate('test.video.currentTime'), beforeFullscreenSkip - 5, 'fullscreen controls accept clicks');
+  await move(100, 180);
+  await setShift(false);
+  await wait('test.host.style.display === "none" && document.elementFromPoint(100, 180) === test.video');
+  await setShift(true);
+  await move(123, 180);
+  await wait('test.host.style.display === "block"');
+  await evaluate('document.exitFullscreen()');
+  await wait('test.host.parentNode === document.documentElement');
+  console.log('PASS: the native fullscreen video keeps working controls');
+
   if (process.argv.includes('--screenshots')) {
     await move(113, 180);
     await evaluate('test.video.currentTime = 1254; chrome.storage.local.set({ videoSpeed: 1.5 })');
@@ -335,6 +365,9 @@ try {
   const shadowPosition = await evaluate('(() => { const r = test.shadowVideo.getBoundingClientRect(); return { x: r.x, y: r.y }; })()');
   await move(shadowPosition.x + 40, shadowPosition.y + 120);
   await wait('[...document.querySelectorAll("div")].filter(d => d.shadowRoot?.querySelector(".wrap")).length === 2');
+  await evaluate(`test.video.style.visibility = 'hidden';
+    test.listeners[0]({ type: 'seek', time: 27 }, {}, () => {});`);
+  assert.equal(await evaluate('test.shadowVideo.currentTime'), 27, 'the panel can seek the visible shadow player');
   await evaluate('test.shadowVideo.remove()');
   await wait('[...document.querySelectorAll("div")].filter(d => d.shadowRoot?.querySelector(".wrap")).length === 1');
   await evaluate('test.shadow.remove()');
@@ -346,7 +379,7 @@ try {
   socket?.close();
   for (let i = 0; browser.exitCode === null && i < 100; i++) await sleep(20);
   if (browser.exitCode === null) browser.kill();
-  await sleep(200);
-  rmSync(profile, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
-  if (!process.argv.includes('--screenshots')) rmSync(dir, { recursive: true, force: true });
+  // Windows can hold profile files briefly after Chrome exits.
+  await rm(process.argv.includes('--screenshots') ? profile : dir,
+    { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

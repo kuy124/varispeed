@@ -1,68 +1,95 @@
 const $ = (id) => document.getElementById(id);
 const api = globalThis.browser ?? globalThis.chrome;
 
-// Chrome clamps playbackRate to 1/16..16, so 0.0625 is the true slow floor.
-const MIN = 0.0625, MAX = 100;
-const clampRate = (s) => Math.min(MAX, Math.max(MIN, Math.round(s * 10000) / 10000));
-
 // A linear 0.0625..100 slider puts 1x at 0.5% of the track, so the whole useful
 // range is unreachable. Log scale gives 0.25..16 about 70% of it.
 const toSlider = (r) => Math.round((Math.log(r / MIN) / Math.log(MAX / MIN)) * 1000);
 const fromSlider = (v) => MIN * (MAX / MIN) ** (v / 1000);
 
-// Speeds people actually ask for. The slider snaps to these so 1x and 2x are
-// hit exactly instead of 1.03x. Slow steps double, because at 0.5x a fixed
-// 0.25 step is a 50% jump.
-const LADDER = [
-  0.0625, 0.125, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2,
-  2.5, 3, 4, 5, 6, 8, 10, 12, 16, 20, 32, 50, 100,
-];
-const snap = (r) => LADDER.find((s) => Math.abs(r - s) < r * 0.05) ?? clampRate(r);
-const neighbor = (s, dir) => {
-  const i = LADDER.findIndex((v) => v >= s - 1e-9);
-  const j = Math.min(LADDER.length - 1, Math.max(0, (i < 0 ? 0 : i) + dir));
-  return LADDER[j];
-};
-
-const fmt = (s) => {
-  if (!isFinite(s)) return '--:--';
-  const t = Math.max(0, Math.floor(s));
-  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60;
-  const mm = h ? String(m).padStart(2, '0') : m;
-  return `${h ? h + ':' : ''}${mm}:${String(sec).padStart(2, '0')}`;
-};
+const snap = (r) => LADDER.find((s) => Math.abs(r - s) < r * 0.05) ?? savedRate(r);
+const slower = () => setSpeed(LADDER.findLast((s) => s < rate) ?? MIN);
+const faster = () => setSpeed(LADDER.find((s) => s > rate) ?? MAX);
 
 // ---------- speed ----------
 const slider = $('speed');
 const rateVal = $('rateval');
 const rateOut = document.querySelector('.rate');
+const rateError = $('rateError');
 const presets = [...document.querySelectorAll('[data-rate]')];
-let rate = 1;
+let rate = 1, saved = 1, revision = 0, saving = false;
+
+function showError(el, message) {
+  el.textContent = message;
+  el.hidden = false;
+}
+
+function sizeRate() {
+  rateVal.style.width = `${rateVal.value.length}ch`;
+  rateOut.classList.toggle('long', rateVal.value.length > 4);
+}
 
 function paintRate() {
-  rateVal.textContent = rate;
-  // "0.0625" at 34px would shove the trim buttons apart; drop a size for long labels
-  rateOut.classList.toggle('long', String(rate).length > 4);
+  rateVal.value = String(rate);
+  sizeRate();
   slider.value = toSlider(rate);
   slider.setAttribute('aria-valuetext', `${rate} times`);
-  // Amber up to the needle: reads as a gauge, stays one accent.
   const p = toSlider(rate) / 10;
-  slider.style.background = `linear-gradient(to right, rgba(255,176,32,.55) ${p}%, #17191c ${p}%)`;
+  slider.style.backgroundImage = `linear-gradient(to right, #ba8118 ${p}%, #636d79 ${p}%)`;
   presets.forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.rate) === rate)));
+  paintRemaining();
 }
 
-function setSpeed(raw) {
-  const s = clampRate(Number(raw));
-  if (!isFinite(s)) return;
-  rate = s;
+async function setSpeed(next) {
+  rateError.hidden = true;
+  if (next === rate) return paintRate();
+  const edit = ++revision;
+  saving = true;
+  rate = next;
   paintRate();
-  api.storage.local.set({ videoSpeed: s });
+  try {
+    await api.storage.local.set({ [KEY]: next });
+    saved = next;
+  } catch (e) {
+    if (edit !== revision) return;
+    rate = saved;
+    paintRate();
+    showError(rateError, 'Could not save speed. Try again.');
+  } finally {
+    if (edit === revision) saving = false;
+  }
 }
+
+rateVal.addEventListener('focus', () => rateVal.select());
+rateVal.addEventListener('input', sizeRate);
+rateVal.addEventListener('change', () => {
+  const text = rateVal.value.trim().replace(',', '.');
+  const n = Number(text);
+  if (!/^\d*\.?\d+$/.test(text) || n < MIN || n > MAX) {
+    paintRate();
+    showError(rateError, `Enter a speed between ${MIN} and ${MAX}.`);
+    return;
+  }
+  setSpeed(savedRate(n));
+});
+rateVal.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    paintRate();
+    rateVal.blur();
+  } else if (e.key === 'Enter') rateVal.blur();
+});
 
 slider.addEventListener('input', () => setSpeed(snap(fromSlider(Number(slider.value)))));
-$('down').addEventListener('click', () => setSpeed(neighbor(rate, -1)));
-$('up').addEventListener('click', () => setSpeed(neighbor(rate, 1)));
-presets.forEach((b) => b.addEventListener('click', () => setSpeed(b.dataset.rate)));
+// Native single steps land back inside the same snap zone.
+slider.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') faster();
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') slower();
+  else return;
+  e.preventDefault();
+});
+$('down').addEventListener('click', slower);
+$('up').addEventListener('click', faster);
+presets.forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.rate))));
 
 // Tick marks at the speeds that matter, positioned with the same log map.
 // The last one anchors right so its label cannot overflow the panel.
@@ -78,22 +105,22 @@ for (const r of [0.25, 1, 4, 16, 100]) {
   $('ticks').appendChild(el);
 }
 
-api.storage.local.get('videoSpeed').then((r) => {
-  rate = clampRate(Number(r.videoSpeed) || 1);
+api.storage.local.get(KEY).then((r) => {
+  if (revision) return;
+  rate = saved = savedRate(r[KEY]);
+  paintRate();
+}).catch(() => {
+  if (revision) return;
+  paintRate();
+  showError(rateError, 'Could not load your saved speed.');
+});
+api.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[KEY] || saving) return;
+  revision++;
+  rate = saved = savedRate(changes[KEY].newValue);
+  rateError.hidden = true;
   paintRate();
 });
-
-// ---------- page channel ----------
-// The popup has its own document, so the page's <video> is only reachable by
-// message. Frames without a video stay silent, so the first reply wins.
-const send = async (msg) => {
-  try {
-    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-    return await api.tabs.sendMessage(tab.id, msg);
-  } catch (e) {
-    return null;
-  }
-};
 
 // ---------- seek deck ----------
 let duration = 0;
@@ -108,42 +135,80 @@ const nowEl = $('now');
 const durEl = $('dur');
 const playEl = $('play');
 const statusEl = $('status');
+const actionError = $('actionError');
+const remaining = $('remaining');
+
+function paintRemaining() {
+  const seconds = Math.ceil(Math.max(0, duration - position) / rate);
+  remaining.textContent = duration ? `${rate > MAX_RATE ? '≈' : ''}${fmt(seconds)} left` : '';
+}
 
 function paintTime(t) {
-  position = Math.max(0, t);
-  const p = duration > 0 ? Math.min(1, position / duration) : 0;
+  position = Math.max(0, duration ? Math.min(t, duration) : t);
+  const p = duration ? position / duration : 0;
   fill.style.width = p * 100 + '%';
   knob.style.left = p * 100 + '%';
   nowEl.textContent = fmt(position);
+  paintRemaining();
   track.setAttribute('aria-valuemax', String(Math.round(duration)));
   track.setAttribute('aria-valuenow', String(Math.round(position)));
   track.setAttribute('aria-valuetext', `${fmt(position)} of ${fmt(duration)}`);
 }
 
 function render(state) {
+  if (target?.frameId !== state?.frameId || target?.videoId !== state?.videoId) {
+    actionError.hidden = true;
+    hint.textContent = '';
+  }
+  target = state;
+  $('deck').inert = !state;
+  duration = state?.duration || 0;
+  $('seeking').inert = !duration;
+  statusEl.hidden = !!duration;
   if (!state) {
     document.body.dataset.state = 'idle';
-    duration = 0;
-    paintTime(0);
-    durEl.textContent = '--:--';
-    statusEl.hidden = false;
-    statusEl.textContent = 'No video on this page.';
+    statusEl.textContent = 'No visible video. Speed applies to your next video.';
     return;
   }
   document.body.dataset.state = 'ready';
-  duration = state.duration || 0;
-  durEl.textContent = fmt(duration);
+  durEl.textContent = duration ? fmt(duration) : state.live ? 'LIVE' : '--:--';
+  if (!duration) statusEl.textContent = state.live ? 'Seeking is unavailable on this live stream.' : 'Waiting for video duration.';
   playEl.dataset.playing = String(!state.paused);
   playEl.setAttribute('aria-label', state.paused ? 'Play' : 'Pause');
-  if (!scrubbing) paintTime(state.time || 0);
-  statusEl.hidden = true;
+  paintTime(state.time || 0);
 }
 
-let alive = true;
-async function poll() {
-  if (!alive) return;
-  render(await send({ type: 'state' }));
-  setTimeout(poll, 250);
+// Only discovery goes to every frame. Pin a drag to the displayed player.
+let tabId, target, best, round = 0;
+api.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.type !== 'state' || sender.tab?.id !== tabId || msg.round !== round || scrubbing) return;
+  if (!best || msg.score > best.score || (msg.score === best.score && sender.frameId < best.frameId)) {
+    best = { ...msg, frameId: sender.frameId };
+  }
+  // Keep the current frame until it replies or misses a full round.
+  if (!target || target.frameId === sender.frameId || best.score > target.score) render(best);
+});
+
+function poll() {
+  if (scrubbing) return;
+  if (round && target?.round !== round) render(best);
+  best = null;
+  api.tabs.sendMessage(tabId, { type: 'state', round: ++round }).catch(() => {}); // Restricted pages have no receiver.
+}
+
+async function send(msg) {
+  if (!target || (!duration && msg.type !== 'toggle')) return;
+  const { frameId, videoId } = target;
+  actionError.hidden = true;
+  try {
+    const state = await api.tabs.sendMessage(tabId, { ...msg, videoId }, { frameId });
+    if (target?.frameId !== frameId || target.videoId !== videoId) return;
+    if (!state) return showError(actionError, 'The video changed. Try again.');
+    if (state.error) showError(actionError, state.error);
+    if (!scrubbing) render({ ...target, ...state });
+  } catch (e) {
+    showError(actionError, 'Could not reach the video. Refresh the page and try again.');
+  }
 }
 
 // ---------- timeline drag ----------
@@ -164,8 +229,9 @@ function scrubTo(e) {
 }
 
 track.addEventListener('pointerdown', (e) => {
-  if (!duration) return;
+  if (!duration || e.button !== 0 || !e.isPrimary) return;
   scrubbing = true;
+  hint.textContent = '';
   try { track.setPointerCapture(e.pointerId); } catch (err) {}
   scrubTo(e);
 });
@@ -175,22 +241,27 @@ track.addEventListener('pointermove', (e) => {
   const r = track.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
   if (duration && !scrubbing) {
-    hint.style.left = ratio * 100 + '%';
     hint.textContent = fmt(ratio * duration);
+    const half = hint.offsetWidth / 2;
+    hint.style.left = `${Math.max(half, Math.min(r.width - half, ratio * r.width))}px`;
   }
   if (scrubbing) scrubTo(e);
 });
 const endScrub = (e) => {
+  if (!scrubbing) return;
   scrubbing = false;
   try { track.releasePointerCapture(e.pointerId); } catch (err) {}
 };
 track.addEventListener('pointerup', endScrub);
 track.addEventListener('pointercancel', endScrub);
+track.addEventListener('lostpointercapture', endScrub);
 track.addEventListener('keydown', (e) => {
-  const d = e.key === 'ArrowRight' ? 5 : e.key === 'ArrowLeft' ? -5 : 0;
-  if (!d) return;
+  if (!duration) return;
+  if (e.key === 'Home' || e.key === 'End') send({ type: 'seek', time: e.key === 'Home' ? 0 : duration });
+  else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') send({ type: 'seekRel', seconds: 5 });
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') send({ type: 'seekRel', seconds: -5 });
+  else return;
   e.preventDefault();
-  send({ type: 'seekRel', seconds: d });
 });
 
 document.querySelectorAll('[data-d]').forEach((b) => {
@@ -205,23 +276,33 @@ const fields = ['h', 'm', 's'].map($);
 const MULT = [3600, 60, 1];
 
 function goTo() {
-  const parts = fields.map((el) => Math.max(0, Math.floor(Number(el.value) || 0)));
-  if (parts.every((n) => n === 0)) return; // nothing entered yet
-  const t = parts.reduce((acc, n, i) => acc + n * MULT[i], 0);
+  const parts = fields.map((el) => el.value.trim());
+  if (!duration || !parts.some(Boolean)) return;
+  const t = parts.reduce((acc, n, i) => acc + Number(n) * MULT[i], 0);
+  if (!parts.every((s) => /^\d*$/.test(s)) || !Number.isSafeInteger(t)) {
+    return showError(actionError, 'Enter whole numbers for hours, minutes and seconds.');
+  }
   paintTime(t);
-  send({ type: 'seek', time: t });
+  send({ type: 'seek', time: position });
 }
 
 $('go').addEventListener('click', goTo);
 fields.forEach((el, i) => {
   el.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') goTo();
-    // Right arrow at the end of a field hops to the next one, like a timecode editor
     else if (e.key === 'ArrowRight' && i < fields.length - 1 && el.selectionStart === el.value.length) {
+      e.preventDefault();
       fields[i + 1].focus();
+    } else if (e.key === 'ArrowLeft' && i > 0 && el.selectionEnd === 0) {
+      e.preventDefault();
+      fields[i - 1].focus();
     }
   });
 });
 
-poll();
-window.addEventListener('unload', () => { alive = false; });
+api.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+  if (tab?.id == null) return render(null);
+  tabId = tab.id;
+  poll();
+  setInterval(poll, 250);
+}).catch(() => render(null));

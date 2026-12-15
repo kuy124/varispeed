@@ -1,15 +1,13 @@
 (() => {
   const api = globalThis.browser ?? globalThis.chrome;
-  const KEY = 'videoSpeed';
-  const MAX_RATE = 16; // Chrome clamps playbackRate here; beyond it we fast-seek instead
   let speed = 1;
-  let hasShadow = false;
+  let nextVideoId = 0;
   let shiftHeld = false;
   let hoveredVideo = null;
   let activeUi = null;
 
   const timers = new WeakMap(); // video -> fast-seek interval
-  const managed = new WeakMap();
+  const managed = new Map();
   const overlays = new WeakMap();
   const liveHosts = new Set();
 
@@ -22,22 +20,18 @@
 
   // Beyond MAX_RATE we can't raise playbackRate, so we skip forward by
   // (speed - MAX_RATE) seconds of media per second of wall-clock time.
-  // ponytail: 100ms timer + seeks, upgrade to requestVideoFrameCallback if drift matters
   function startBoost(video) {
     if (timers.has(video)) return;
     let last = performance.now();
     const id = setInterval(() => {
       const now = performance.now();
-      const dt = (now - last) / 1000; // real elapsed time, not an assumed 100ms
+      // A suspended tab must not skip the whole video on wake.
+      const dt = Math.min(now - last, 500) / 1000;
       last = now;
-      if (!video.isConnected) return stopBoost(video);
-      if (video.paused || video.ended || video.seeking || video.readyState < 2) return;
+      if (!video.isConnected || video.paused || video.ended || !seekable(video)) return stopBoost(video);
+      if (video.seeking || video.readyState < 2) return;
       if (video.closest('.ad-showing')) return; // don't skip ads
-      const dur = isFinite(video.duration) ? video.duration : Infinity;
-      const next = Math.min(video.currentTime + (speed - MAX_RATE) * dt, dur - 0.05);
-      if (next > video.currentTime) {
-        try { video.currentTime = next; } catch (e) {}
-      }
+      if (video.currentTime < video.duration - 0.05) skip(video, (speed - MAX_RATE) * dt);
     }, 100);
     timers.set(video, id);
   }
@@ -49,22 +43,21 @@
   }
 
   function applySettings(video) {
-    if (!video || video.nodeType !== 1 || !('playbackRate' in video)) return;
     if (video.playbackRate !== rate()) {
       try { video.playbackRate = rate(); } catch (e) {}
     }
-    relay(rate());
-    if (speed > MAX_RATE) startBoost(video); else stopBoost(video);
+    if (speed > MAX_RATE && !video.paused && !video.ended && seekable(video)) startBoost(video);
+    else stopBoost(video);
   }
 
-  const clampTime = (video, t) => {
-    const dur = isFinite(video.duration) ? video.duration : Infinity;
-    return Math.max(0, Math.min(t, dur - 0.05));
-  };
+  const seekable = (video) => Number.isFinite(video.duration) && video.duration > 0;
 
   function seek(video, t) {
-    if (!isFinite(t)) return;
-    try { video.currentTime = clampTime(video, t); } catch (e) {}
+    if (!Number.isFinite(t) || !seekable(video)) return false;
+    try {
+      video.currentTime = Math.max(0, Math.min(t, video.duration - 0.05));
+      return true;
+    } catch (e) { return false; }
   }
 
   const skip = (video, d) => seek(video, video.currentTime + d);
@@ -77,12 +70,10 @@
   // Dark because the bar floats on top of video, where light chrome glares.
   // Tachometer direction: ENERGY 2 / RHYTHM 2 / MOTION 1.
   const MONO = 'ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace';
-  const LADDER = [
-    0.0625, 0.125, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2,
-    2.5, 3, 4, 5, 6, 8, 10, 12, 16, 20, 32, 50, 100,
-  ];
   const CSS = `
     :host { all: initial; }
+    dialog { all: initial; position: fixed; container-type: inline-size; }
+    dialog::backdrop { background: transparent; }
     .wrap {
       box-sizing: border-box; padding: 6px 9px 8px;
       border-radius: 8px;
@@ -171,17 +162,19 @@
     }
   `;
 
-  const fmt = (s) => {
-    if (!isFinite(s)) return '--:--';
-    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = Math.floor(s % 60);
-    const mm = h ? String(m).padStart(2, '0') : m;
-    return `${h ? h + ':' : ''}${mm}:${String(sec).padStart(2, '0')}`;
-  };
-
   const fmtTenths = (s) => `${fmt(s)}.${Math.floor(s * 10) % 10}`;
 
   const seekDescription = (time, duration) =>
-    `${fmt(time)}.${Math.round(time * 10) % 10} of ${fmt(duration)}`;
+    `${fmtTenths(time)} of ${fmt(duration)}`;
+
+  function syncSpeed(ui) {
+    const preset = LADDER.includes(speed);
+    ui.customRate.textContent = `${speed}×`;
+    ui.customRate.hidden = preset;
+    ui.rateSelect.value = preset ? String(speed) : 'custom';
+    ui.rateSelect.classList.toggle('hot', speed !== 1);
+    ui.notice.hidden = true;
+  }
 
   function buildOverlay(video) {
     const host = document.createElement('div');
@@ -216,6 +209,7 @@
 
     const ui = {
       host, root,
+      wrap: root.querySelector('.wrap'),
       rail: root.querySelector('.rail'),
       bar: root.querySelector('input'),
       elapsed: root.querySelector('.elapsed'),
@@ -241,6 +235,7 @@
       b.addEventListener('click', () => skip(video, Number(b.dataset.d)));
     });
 
+    syncSpeed(ui);
     ui.rateSelect.addEventListener('change', async () => {
       const next = Number(ui.rateSelect.value);
       if (!LADDER.includes(next)) return;
@@ -248,6 +243,7 @@
       try {
         await api.storage.local.set({ [KEY]: next });
       } catch (e) {
+        syncSpeed(ui);
         ui.notice.textContent = 'Could not save speed. Reload Varispeed and this page.';
         ui.notice.hidden = false;
       }
@@ -262,7 +258,7 @@
     };
     ui.rail.addEventListener('pointermove', (e) => {
       const dur = video.duration;
-      if (ui.dragging || !isFinite(dur) || dur <= 0) return;
+      if (ui.dragging || !seekable(video)) return;
       const p = ratioAt(e);
       ui.preview = p * dur;
       ui.ghost.style.left = `${p * 100}%`;
@@ -295,7 +291,7 @@
     ui.bar.addEventListener('lostpointercapture', endDrag);
     ui.bar.addEventListener('input', () => {
       const dur = video.duration;
-      if (!isFinite(dur) || dur <= 0) return;
+      if (!seekable(video)) return;
       const t = Number(ui.bar.value);
       seek(video, t);
       ui.bar.setAttribute('aria-valuetext', seekDescription(t, dur));
@@ -307,6 +303,10 @@
       ui.head.style.left = `${p}%`;
     });
     const hostPoint = (e) => {
+      if (e.composedPath()[0] === ui.dialog) {
+        ui.hostHovered = false;
+        return;
+      }
       ui.hostHovered = true;
       hoveredVideo = video;
       syncShift(e);
@@ -337,14 +337,16 @@
 
     overlays.set(video, ui);
     liveHosts.add(host);
-    (document.fullscreenElement || document.documentElement).appendChild(host);
+    mountOverlay(host);
     return ui;
   }
 
   function releaseVideo(video) {
     if (video.isConnected) return;
-    managed.get(video)?.abort();
+    managed.get(video)?.controller.abort();
     managed.delete(video);
+    visibility.unobserve(video);
+    if (hoveredVideo === video) hoveredVideo = null;
     stopBoost(video);
     const ui = overlays.get(video);
     if (!ui) return;
@@ -362,15 +364,20 @@
         r.top >= window.innerHeight || video.closest('.ad-showing')) return dismiss(ui);
 
     // Keep the bar inside the visible video and away from native bottom controls.
+    const layer = overlayLayer(ui);
     const w = Math.min(visibleWidth - 16, 620);
-    ui.host.style.width = `${w}px`;
-    ui.host.style.left = `${Math.max(8, Math.min(r.left + (r.width - w) / 2, window.innerWidth - w - 8))}px`;
+    layer.style.width = `${w}px`;
+    layer.style.left = `${Math.max(8, Math.min(r.left + (r.width - w) / 2, window.innerWidth - w - 8))}px`;
     const top = Math.max(8, r.top + 8);
-    ui.host.style.top = `${top}px`;
-    if (top + ui.host.offsetHeight > Math.min(r.bottom, window.innerHeight - 8)) return dismiss(ui);
+    layer.style.top = `${top}px`;
+    if (top + layer.offsetHeight > Math.min(r.bottom, window.innerHeight - 8)) return dismiss(ui);
 
     const dur = video.duration;
-    const known = isFinite(dur) && dur > 0;
+    const known = seekable(video);
+    if (!known) {
+      ui.preview = null;
+      ui.rail.dataset.preview = 'false';
+    }
 
     const max = String(known ? dur : 1);
     if (ui.bar.max !== max) ui.bar.max = max;
@@ -400,11 +407,6 @@
 
     ui.bar.disabled = !known;
     ui.skips.forEach((b) => { b.disabled = !known; });
-    const preset = LADDER.includes(speed);
-    ui.customRate.textContent = `${speed}×`;
-    ui.customRate.hidden = preset;
-    ui.rateSelect.value = preset ? String(speed) : 'custom';
-    ui.rateSelect.classList.toggle('hot', speed !== 1);
     ui.raf = requestAnimationFrame(() => tick(video, ui));
   }
 
@@ -432,7 +434,7 @@
     if (e.key !== 'Shift' || !shiftHeld) return;
     shiftHeld = false;
     if (!activeUi) return;
-    const overBar = activeUi.hostHovered || activeUi.host.matches(':hover');
+    const overBar = activeUi.hostHovered || activeUi.wrap.matches(':hover');
     if (overBar || busy(activeUi)) armIdle(activeUi.video, activeUi);
     else dismiss(activeUi);
   }, true);
@@ -444,8 +446,9 @@
   document.addEventListener('pointerdown', () => { keyboardInput = false; }, true);
 
   // Range inputs can remain :focus-visible after a mouse click.
-  const busy = (ui) => ui.dragging || ui.rateSelect.matches(':open') ||
-    (keyboardInput && ui.root.activeElement);
+  const supportsOpen = globalThis.CSS?.supports('selector(:open)');
+  const busy = (ui) => ui.dragging || (supportsOpen && ui.rateSelect.matches(':open')) ||
+    (keyboardInput && ui.root.activeElement && ui.root.activeElement !== ui.dialog);
 
   function dismiss(ui) {
     ui.endDrag();
@@ -457,6 +460,7 @@
     ui.preview = null;
     ui.hostHovered = false;
     ui.rail.dataset.preview = 'false';
+    closeDialog(ui);
     ui.host.style.display = 'none';
     if (activeUi === ui) activeUi = null;
   }
@@ -468,7 +472,10 @@
     const r = video.getBoundingClientRect();
     if (r.width < 216 || r.height < 90 || r.bottom <= 0 || r.top >= window.innerHeight) return;
     const ui = overlays.get(video) || buildOverlay(video);
-    if (activeUi && activeUi !== ui && !busy(activeUi)) dismiss(activeUi);
+    if (activeUi && activeUi !== ui) {
+      if (busy(activeUi)) return;
+      dismiss(activeUi);
+    }
     activeUi = ui;
     if (event) {
       // Hiding the bar fires pointerenter underneath it without cursor movement.
@@ -507,7 +514,7 @@
 
   function hide(video) {
     const ui = overlays.get(video);
-    if (!ui) return;
+    if (!ui || (ui.dialog && shiftHeld)) return;
     clearTimeout(ui.hideTimer);
     ui.hideTimer = setTimeout(() => {
       if (busy(ui)) return armIdle(video, ui);
@@ -515,24 +522,66 @@
     }, 350);
   }
 
-  // A fixed-position overlay is not a descendant of the fullscreen element, so
-  // it would be invisible in fullscreen. Re-parent the hosts into it.
-  document.addEventListener('fullscreenchange', () => {
-    const parent = document.fullscreenElement || document.documentElement;
-    for (const host of liveHosts) {
-      if (host.isConnected && host.parentNode !== parent) parent.appendChild(host);
+  // Fullscreen videos don't render children and make ordinary page controls
+  // inert. Only use a modal while the user has summoned this video's bar.
+  function overlayLayer(ui) {
+    if (document.fullscreenElement !== ui.video) {
+      closeDialog(ui);
+      return ui.host;
     }
+    if (!ui.dialog) {
+      const dialog = ui.dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-label', 'Varispeed video controls');
+      dialog.autofocus = true;
+      dialog.addEventListener('cancel', () => dismiss(ui));
+      dialog.addEventListener('pointerdown', (event) => {
+        if (event.target === dialog) dismiss(ui);
+      });
+      ui.root.appendChild(dialog);
+      dialog.appendChild(ui.wrap);
+      dialog.showModal();
+    }
+    return ui.dialog;
+  }
+
+  function closeDialog(ui) {
+    if (!ui.dialog) return;
+    ui.dialog.close();
+    ui.root.appendChild(ui.wrap);
+    ui.dialog.remove();
+    ui.dialog = null;
+  }
+
+  function mountOverlay(host) {
+    const fullscreen = document.fullscreenElement;
+    const parent = fullscreen && fullscreen.tagName !== 'VIDEO' ? fullscreen : document.documentElement;
+    if (host.parentNode !== parent) parent.appendChild(host);
+  }
+
+  document.addEventListener('fullscreenchange', () => {
+    for (const host of liveHosts) mountOverlay(host);
   });
 
   // ---------- discovery ----------
+  // A video can fill its iframe while the iframe is entirely below the fold.
+  const visibility = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const info = managed.get(entry.target);
+      if (info) info.ratio = entry.intersectionRatio;
+    }
+  }, { threshold: Array.from({ length: 21 }, (_, i) => i / 20) });
+
   function setup(video) {
     if (!video.isConnected || managed.has(video)) return;
     const controller = new AbortController();
-    managed.set(video, controller);
+    managed.set(video, { controller, id: ++nextVideoId, ratio: 1 });
+    visibility.observe(video);
     const options = { signal: controller.signal };
     // Players (YouTube, SPA frameworks) reset playbackRate when a new source loads.
-    video.addEventListener('ratechange', () => applySettings(video), options);
-    video.addEventListener('loadedmetadata', () => applySettings(video), options);
+    const update = () => applySettings(video);
+    for (const event of ['ratechange', 'loadedmetadata', 'durationchange', 'playing', 'pause', 'ended', 'emptied']) {
+      video.addEventListener(event, update, options);
+    }
     // YouTube's chrome can cover the <video> and intercept its pointer events.
     const surface = video.closest('.html5-video-player') || video;
     const surfacePoint = (e) => {
@@ -551,86 +600,100 @@
     applySettings(video);
   }
 
-  function walk(root, fn, pierce) {
-    if (!root || !root.querySelectorAll) return;
+  function walk(root, fn) {
     root.querySelectorAll('video').forEach(fn);
-    if (!pierce) return;
     for (const el of [root, ...root.querySelectorAll('*')]) {
-      if (el.shadowRoot) {
-        hasShadow = true;
-        if (el.isConnected && !liveHosts.has(el)) obs.observe(el.shadowRoot, { childList: true, subtree: true });
-        walk(el.shadowRoot, fn, true);
+      if (el.shadowRoot && !liveHosts.has(el)) {
+        if (el.isConnected) obs.observe(el.shadowRoot, { childList: true, subtree: true });
+        walk(el.shadowRoot, fn);
       }
     }
   }
-
-  const scan = (root) => walk(root, setup, true);
-  // Slider drags fire often; skip the shadow-DOM walk on pages that have none.
-  const reapplyAll = () => walk(document, applySettings, hasShadow);
 
   const obs = new MutationObserver((muts) => {
     for (const m of muts) {
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1) continue;
         if (n.tagName === 'VIDEO') setup(n);
-        else scan(n);
+        else walk(n, setup);
       }
       for (const n of m.removedNodes) {
         if (n.nodeType !== 1) continue;
         if (n.tagName === 'VIDEO') releaseVideo(n);
-        else walk(n, releaseVideo, true);
+        else walk(n, releaseVideo);
       }
     }
   });
 
-  // The video the user means: visible, biggest, playing, unmuted — in that order.
-  // Without the ranking, YouTube's muted hover previews win and get seeked instead.
+  // Playing and sound break ties without letting a thumbnail beat the main video.
   function pickVideo() {
-    let best = null, bestScore = -Infinity;
-    for (const v of document.querySelectorAll('video')) {
+    let best = null;
+    for (const [v, info] of managed) {
+      if (!v.isConnected || !info.ratio || v.closest('.ad-showing')) continue;
+      if (v.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
       const r = v.getBoundingClientRect();
-      if (r.width < 80 || r.height < 45) continue;
-      const score = r.width * r.height +
-        (v.paused || v.ended ? 0 : 1e6) +
-        (v.muted || v.volume === 0 ? 0 : 5e5);
-      if (score > bestScore) { bestScore = score; best = v; }
+      const w = Math.min(r.right, window.innerWidth) - Math.max(0, r.left);
+      const h = Math.min(r.bottom, window.innerHeight) - Math.max(0, r.top);
+      if (w < 80 || h < 45) continue;
+      const area = Math.min(w * h, r.width * r.height * info.ratio);
+      const score = Math.round(area) * 4 + (v.paused || v.ended ? 0 : 2) + (v.muted || !v.volume ? 0 : 1);
+      if (!best || score > best.score) best = { video: v, videoId: info.id, score };
     }
     return best;
   }
 
+  let settingsChanged = false;
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes[KEY]) return;
-    speed = Number(changes[KEY].newValue) || 1;
-    for (const host of liveHosts) host.shadowRoot.querySelector('.notice')?.setAttribute('hidden', '');
-    relay(rate()); // the page may not have a <video> mounted yet
-    reapplyAll();
+    settingsChanged = true;
+    speed = savedRate(changes[KEY].newValue);
+    relay(rate());
+    for (const video of managed.keys()) {
+      applySettings(video);
+      const ui = overlays.get(video);
+      if (ui) syncSpeed(ui);
+    }
   });
 
-  // The popup lives in its own document and cannot touch this <video>, so it
-  // asks for state and sends seeks over this channel. A frame with no visible
-  // video stays silent, which lets the frame that has one answer instead.
+  // A broadcast can return only one reply. Report candidates separately so the
+  // popup can compare all frames before sending commands to one frame and video.
   api.runtime.onMessage.addListener((msg, _sender, reply) => {
-    const v = pickVideo();
-    if (!v || !msg) return false;
-    if (msg.type === 'seek') seek(v, Number(msg.time));
-    else if (msg.type === 'seekRel') skip(v, Number(msg.seconds));
-    else if (msg.type === 'toggle') { v.paused ? v.play() : v.pause(); }
-    else if (msg.type !== 'state') return false;
-    reply({
+    const candidate = pickVideo();
+    if (!candidate || !msg) return false;
+    const { video: v, videoId, score } = candidate;
+    if (msg.videoId != null && videoId !== msg.videoId) return false;
+    const state = () => ({
+      videoId, score,
       time: v.currentTime || 0,
-      duration: isFinite(v.duration) ? v.duration : 0,
+      duration: seekable(v) ? v.duration : 0,
+      live: v.duration === Infinity,
       paused: !!v.paused,
       rate: speed,
     });
+    if (msg.type === 'state') {
+      api.runtime.sendMessage({ type: 'state', round: msg.round, ...state() }).catch(() => {}); // Popup closed.
+      return false;
+    }
+    if (msg.type === 'toggle') {
+      if (v.paused) {
+        v.play().then(() => reply(state()), () => reply({ ...state(), error: 'Press play on the video first.' }));
+        return true;
+      }
+      v.pause();
+    } else if (msg.type === 'seek' || msg.type === 'seekRel') {
+      const ok = msg.type === 'seek' ? seek(v, msg.time) : skip(v, msg.seconds);
+      if (!ok) return reply({ ...state(), error: 'Seeking is unavailable for this video.' });
+    } else return false;
+    reply(state());
   });
 
   (async () => {
     try {
       const r = await api.storage.local.get(KEY);
-      speed = Number(r[KEY]) || 1;
-    } catch (e) { speed = 1; }
-    relay(rate());
-    scan(document);
+      if (!settingsChanged) speed = savedRate(r[KEY]);
+    } catch (e) { /* Keep the last known rate. */ }
+    if (!settingsChanged) relay(rate());
+    walk(document, setup);
     if (document.documentElement) {
       obs.observe(document.documentElement, { childList: true, subtree: true });
     }

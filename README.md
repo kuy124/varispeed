@@ -11,7 +11,7 @@ Varispeed is the broadcast term for variable playback rate. That is the whole jo
 Most speed extensions stop at 4x, because Chrome clamps `video.playbackRate` to a 1/16 to 16 range. Two things follow from that clamp, and Varispeed handles both:
 
 - **Below 1/16 there is no floor to fight.** Chrome's real minimum is `0.0625`, not the `0.25` most extensions expose. Varispeed opens the full range, so `0.0625x` is available for frame-by-frame study.
-- **Above 16x the rate cannot go higher**, so Varispeed switches to fast seeking: it skips forward by `(speed - 16)` seconds of media per second of wall time. `100x` means a 2 hour video finishes in about 72 seconds.
+- **Above 16x**, Varispeed adds short forward seeks during playback. At `100x` a two-hour video would take about 72 seconds under ideal conditions. Buffering, slow seeks and background tab throttling can make it take longer. Live streams use only the native playback rate.
 
 The slider is log-scaled. On a linear `0.0625` to `100` track, everything from slow motion to 4x would be crushed into the first few percent, which is the range used most.
 
@@ -23,12 +23,10 @@ The same packages work on Linux, Windows, and macOS; no native app is required. 
 
 ### Chrome
 
-Use the Chrome ZIP, not the Firefox ZIP:
-
-1. Download `varispeed-chrome-1.6.0.zip` from the [latest release](https://github.com/kuy124/varispeed/releases/latest) (or build below) and unzip it.
+1. [Build from source](#build-and-verify) and use `dist/chrome/`, or unzip the Chrome ZIP from the [latest release](https://github.com/kuy124/varispeed/releases/latest).
 2. Open `chrome://extensions`.
 3. Turn on **Developer mode** (top right).
-4. Choose **Load unpacked** and select the unzipped folder.
+4. Choose **Load unpacked** and select `dist/chrome/` or the unzipped folder.
 5. Pin Varispeed to the toolbar.
 
 Targets current desktop Chrome (minimum Chrome 111 for `world: "MAIN"` content scripts).
@@ -39,7 +37,7 @@ To update an unpacked install, replace its files with the new ZIP contents, clic
 
 Targets current desktop Firefox (minimum Firefox 140). The Firefox manifest includes an extension ID and declares that no data is collected.
 
-1. Build below or download `varispeed-firefox-1.6.0.xpi` from the [v1.6.0 release](https://github.com/kuy124/varispeed/releases/tag/v1.6.0). The Firefox ZIP remains available as an alternative.
+1. [Build from source](#build-and-verify) or download the Firefox XPI from the [latest release](https://github.com/kuy124/varispeed/releases/latest).
 2. Open `about:debugging#/runtime/this-firefox`.
 3. Choose **Load Temporary Add-on** and select the `.xpi` file (or an extracted Firefox ZIP's `manifest.json`).
 4. Open a video page and use Varispeed from the extensions toolbar.
@@ -58,27 +56,30 @@ node test.mjs --firefox
 node test-overlay.mjs
 ```
 
-Outputs: `dist/chrome/`, `dist/firefox/`, `dist/varispeed-chrome-1.6.0.zip`, `dist/varispeed-firefox-1.6.0.zip`, and `dist/varispeed-firefox-1.6.0.xpi`. On Windows, use `python` instead of `python3` if needed. The last test requires installed Chrome or Chromium; Linux discovery checks `PATH`, `/usr/bin`, and `/snap/bin`. Set `CHROME_PATH` to override the executable, for example `CHROME_PATH=/usr/bin/chromium node test-overlay.mjs`. Headless tests do not need a desktop session. `--firefox` checks the Firefox API namespace with mocks, not a live Firefox browser.
+The build writes `dist/chrome/`, `dist/firefox/`, `dist/varispeed-chrome-1.7.0.zip`, `dist/varispeed-firefox-1.7.0.zip`, and `dist/varispeed-firefox-1.7.0.xpi`.
+
+On Windows, use `python` instead of `python3` if needed. The last test requires Chrome or Chromium. Linux discovery checks `PATH`, `/usr/bin`, and `/snap/bin`. Set `CHROME_PATH` to override the executable, for example `CHROME_PATH=/usr/bin/chromium node test-overlay.mjs`. Headless tests do not need a desktop session. `--firefox` checks the Firefox API namespace with mocks.
 
 ## Use
 
 **The panel** (toolbar icon) sets the rate:
 
-- Drag the slider, or press `-` / `+` to step through the presets.
+- Click the large speed number and type a value from `0.0625` to `100` with up to four decimal places. Press Enter to save or Escape to cancel.
+- Drag the slider, use its arrow keys, or press `-` / `+` to step through the presets.
 - Click a preset: `0.25 0.5 0.75 1 1.5 2 3 4 5 8`.
 - The rate is saved and reapplied to every video opened afterwards, including videos in iframes.
 
 **Seeking** works in two places, both of which act on the video that is actually on screen:
 
 - **On the video:** hold Shift and point at a video for a full-width timeline with time previews (to a tenth of a second), buffered ranges, skip buttons, and a speed selector. Plain hover does nothing, so thumbnail previews and small embeds stay out of the way. The bar stays open while Shift is held, works in fullscreen and iframes, and lingers for two idle seconds after you release Shift over it. It stays visible while dragging or using the keyboard.
-- **In the panel:** click the timeline to jump, drag to scrub, or type a time as `hh:mm:ss` and press Enter.
+- **In the panel:** click or drag the timeline, use its arrow keys for five-second skips, or type a time as `hh:mm:ss` and press Enter. Enter `0` to return to the beginning. The time left reflects the selected speed. Live streams keep the play and pause control while seeking is disabled.
 
-The panel talks to the page over messages rather than acting directly, because a popup runs in its own document and cannot reach a `<video>` in the tab. It picks the largest visible video on the page, so a small muted preview cannot take the seek instead of the main video.
+Each frame reports its largest visible video, including videos in open shadow roots. The panel compares visible area across frames and sends each play, pause or seek command to one player. Playback and sound break ties between equally sized videos.
 
 ## What it does not do
 
 - **Per-site rates.** The rate is global.
-- **Global keyboard shortcuts.** Player shortcuts are left alone. Arrow keys seek only when the overlay timeline is focused.
+- **Global keyboard shortcuts.** Player shortcuts are left alone. Arrow keys seek only when a Varispeed timeline is focused.
 - **Auto-update for local builds.** Chrome unpacked and Firefox temporary installs do not update automatically.
 - **Safari.** Only desktop Chrome and Firefox packages are provided.
 
@@ -88,6 +89,7 @@ The panel talks to the page over messages rather than acting directly, because a
 |---|---|
 | `manifest.json` | Manifest and content-script registration. |
 | `main.js` | Runs in the page's own JS world. Calls `#movie_player.setPlaybackRate()` so YouTube's player keeps the rate instead of resetting it. |
+| `shared.js` | Speed limits, preset steps and time formatting for both control surfaces. |
 | `content.js` | Isolated world. Finds videos, applies the rate, renders the on-video bar, handles seek messages from the panel. |
 | `popup.html` / `popup.js` | The panel: rate slider, presets, transport, timecode jump. |
 

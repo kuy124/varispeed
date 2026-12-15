@@ -9,9 +9,11 @@ ROOT = Path(__file__).resolve().parent
 def build(output):
     base = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))
     files = {
-        'popup.html', 'popup.js', 'content.js', 'main.js', 'LICENSE',
+        'popup.html', 'popup.js', 'LICENSE',
         *base['icons'].values(),
     }
+    for script in base['content_scripts']:
+        files.update(script['js'])
     for browser in ('chrome', 'firefox'):
         manifest = dict(base)
         if browser == 'chrome':
